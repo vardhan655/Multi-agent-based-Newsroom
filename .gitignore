@@ -6,3 +6,4 @@ __pycache__/
 .crewai_storage_test/
 .newsroom_memory/
 *.pyc
+static/audio/*.mp3
