@@ -10,4 +10,3 @@ pydantic
 markdown
 gunicorn
 edge-tts
-litellm

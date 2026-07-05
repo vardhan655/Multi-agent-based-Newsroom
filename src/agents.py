@@ -12,6 +12,12 @@ from dotenv import load_dotenv
 from duckduckgo_search import DDGS
 
 try:
+    import crewai.llms.cache as _crewai_cache
+    _crewai_cache.mark_cache_breakpoint = lambda msg: msg
+except (ImportError, AttributeError):
+    pass
+
+try:
     from .tasks import EditorialReview, ImageCollection, ResearchBrief
 except ImportError:
     from tasks import EditorialReview, ImageCollection, ResearchBrief
@@ -57,6 +63,12 @@ def _patch_crewai_storage(storage_root: Path):
         return str(storage_root)
 
     try:
+        import crewai_core.paths
+        crewai_core.paths.db_storage_path = _storage_path
+    except ImportError:
+        pass
+
+    try:
         from crewai.utilities import paths
         paths.db_storage_path = _storage_path
     except ImportError:
@@ -65,31 +77,31 @@ def _patch_crewai_storage(storage_root: Path):
     try:
         from crewai.events.listeners.tracing import utils as tracing_utils
         tracing_utils.db_storage_path = _storage_path
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
 
     try:
         from crewai.flow.persistence import sqlite as flow_sqlite
         flow_sqlite.db_storage_path = _storage_path
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
 
     try:
         from crewai.memory.storage import kickoff_task_outputs_storage
         kickoff_task_outputs_storage.db_storage_path = _storage_path
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
 
     try:
         from crewai.memory.storage import ltm_sqlite_storage
         ltm_sqlite_storage.db_storage_path = _storage_path
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
 
     try:
         from crewai.memory.storage import rag_storage
         rag_storage.db_storage_path = _storage_path
-    except ImportError:
+    except (ImportError, AttributeError):
         pass
 
 
@@ -136,7 +148,7 @@ def normalize_research_payload(payload: dict[str, Any], topic: str, search_resul
     for key in ["topic_overview", "recommended_angle", "image_query"]:
         val = payload.get(key)
         if isinstance(val, dict):
-            payload[key] = val.get("detail", val.get("title", str(val)))
+            payload[key] = val.get("detail", val.get("title", val.get("text", str(val))))
         elif isinstance(val, list):
             payload[key] = ", ".join(str(v) for v in val)
         elif val is not None:
@@ -399,9 +411,6 @@ def normalize_editorial_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 class SearchService:
     def web_search(self, query: str, max_results: int = 8) -> list[dict[str, Any]]:
-        query = (query or "").strip()
-        if not query:
-            return []
         try:
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=max_results))
@@ -411,7 +420,6 @@ class SearchService:
                     with DDGS() as ddgs:
                         results = list(ddgs.text(query, max_results=max_results, backend="lite"))
                 except Exception:
-                    # If fallback also fails, return empty list so the workflow uses fallback sources
                     results = []
             else:
                 raise
@@ -430,32 +438,6 @@ class SearchService:
         return dedupe_by_key(formatted, "url")
 
     def image_search(self, query: str, max_results: int = 8) -> list[dict[str, Any]]:
-        query = (query or "").strip()
-        if not query:
-            return []
-            
-        import os
-        pexels_key = os.environ.get("PEXELS_API_KEY")
-        if pexels_key:
-            import requests
-            try:
-                headers = {"Authorization": pexels_key}
-                url = f"https://api.pexels.com/v1/search?query={query}&per_page={max_results}"
-                resp = requests.get(url, headers=headers, timeout=5)
-                resp.raise_for_status()
-                data = resp.json()
-                results = []
-                for photo in data.get("photos", []):
-                    results.append({
-                        "title": photo.get("alt", f"{query} photo"),
-                        "image_url": photo["src"]["landscape"],
-                        "source": "Pexels"
-                    })
-                if results:
-                    return dedupe_by_key(results, "image_url")
-            except Exception as e:
-                print(f"Pexels search failed, falling back to DDG: {e}")
-
         try:
             with DDGS() as ddgs:
                 results = list(
@@ -468,8 +450,6 @@ class SearchService:
                 )
         except Exception as e:
             if "Ratelimit" in str(e) or "202" in str(e):
-                # Images don't have a reliable fallback backend, so we just return empty
-                # and let the workflow use the placeholder images
                 results = []
             else:
                 raise
